@@ -1,4 +1,4 @@
-name: Proposal Studio visual QA
+name: Doppler visual and functional QA
 on:
   push:
     branches: [main]
@@ -18,7 +18,7 @@ jobs:
         run: |
           npm install --no-save --package-lock=false playwright@1.51.1
           npx playwright install --with-deps chromium
-      - name: Test three themes, responsiveness and export
+      - name: Verify Doppler editor, export and responsive layout
         run: |
           mkdir -p qa-artifacts
           cat > qa-test.cjs <<'EOF'
@@ -29,53 +29,53 @@ jobs:
           (async () => {
             const browser = await chromium.launch({headless:true});
             try {
-              const context = await browser.newContext({viewport:{width:1440,height:960},reducedMotion:'reduce',acceptDownloads:true});
-              const page = await context.newPage();
-              const errors = [];
-              page.on('pageerror', e => errors.push(e.message));
+              const context = await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce',acceptDownloads:true});
+              const page = await context.newPage(), errors=[];
+              page.on('pageerror', e=>errors.push(e.message));
               await page.goto(pathToFileURL(path.resolve('index.html')).href);
+              assert.equal(await page.locator('#theme').count(),0);
               await page.locator('#recipient').fill('Иван Иванович');
               await page.locator('#company').fill('Тестовая компания');
               await page.locator('#brand').click();
-              const variants = {resend:'.cube-shell',doppler:'.vault-frame',uizard:'.prompt'};
-              for (const [theme, signature] of Object.entries(variants)) {
-                await page.locator('#theme').selectOption(theme);
-                const frame = page.frameLocator('#preview');
-                await frame.locator('body.'+theme).waitFor();
-                await frame.locator(signature).first().waitFor();
-                assert.ok((await frame.locator('main').innerText()).includes('Иван Иванович'));
-                await page.locator('#wide').click();
-                await page.locator('#preview').screenshot({path:'qa-artifacts/'+theme+'-desktop.png',animations:'disabled'});
-                const overflow = await frame.locator('html').evaluate(el=>el.scrollWidth > el.clientWidth+2);
-                assert.equal(overflow,false,theme+' desktop overflow');
-                await page.locator('#mobile').click();
-                await page.waitForTimeout(300);
-                const mobileOverflow = await frame.locator('html').evaluate(el=>el.scrollWidth > el.clientWidth+2);
-                assert.equal(mobileOverflow,false,theme+' mobile overflow');
-                await page.locator('#preview').screenshot({path:'qa-artifacts/'+theme+'-mobile.png',animations:'disabled'});
-                await page.locator('#desktop').click();
-                await page.locator('#wide').click();
-                if (theme==='uizard') {
-                  await frame.locator('.prompt input').fill('Нужен сайт');
-                  await frame.locator('.prompt button').click();
-                  await frame.locator('.prompt-result').waitFor();
-                  assert.equal(await frame.locator('.prompt-result textarea').inputValue(),'Нужен сайт');
-                }
-                const [download] = await Promise.all([page.waitForEvent('download'),page.locator('#export').click()]);
-                const filename = path.resolve('qa-artifacts',theme+'.html');
-                await download.saveAs(filename);
-                const exported = await context.newPage();
-                exported.on('pageerror',e=>errors.push(e.message));
-                await exported.goto(pathToFileURL(filename).href);
-                await exported.locator('body.'+theme).waitFor();
-                assert.equal(await exported.locator('#inspector').count(),0);
-                assert.ok((await exported.locator('main').innerText()).includes('Иван Иванович'));
-                await exported.close();
-              }
+              const frame=page.frameLocator('#preview');
+              await frame.locator('body.doppler').waitFor();
+              await frame.locator('.product-frame').first().waitFor();
+              await page.waitForTimeout(300);
+              assert.ok((await frame.locator('main').innerText()).includes('Иван Иванович'));
+              const css=await frame.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor);
+              assert.equal(css,'rgb(28, 22, 36)');
+              await page.locator('#wide').click();
+              await page.waitForTimeout(300);
+              await page.screenshot({path:'qa-artifacts/editor-desktop.png',animations:'disabled'});
+              await frame.locator('.product-tab[data-tab=services]').first().click();
+              assert.equal(await frame.locator('[data-panel=services]').first().isVisible(),true);
+              await frame.locator('.product-tab[data-tab=overview]').first().click();
+              await page.locator('#mobile').click();
+              await page.waitForTimeout(300);
+              await page.screenshot({path:'qa-artifacts/editor-mobile.png',animations:'disabled'});
+              assert.equal(await frame.locator('html').evaluate(el=>el.scrollWidth>el.clientWidth+2),false);
+              await page.locator('#desktop').click();
+              await page.locator('#wide').click();
+              const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#export').click()]);
+              const filename=path.resolve('qa-artifacts','doppler.html');
+              await download.saveAs(filename);
+              const exported=await context.newPage();
+              exported.on('pageerror',e=>errors.push(e.message));
+              await exported.goto(pathToFileURL(filename).href);
+              await exported.locator('body.doppler').waitFor();
+              assert.equal(await exported.locator('#inspector').count(),0);
+              assert.ok((await exported.locator('main').innerText()).includes('Иван Иванович'));
+              assert.equal(await exported.locator('html').evaluate(el=>el.scrollWidth>el.clientWidth+2),false);
+              assert.equal(await exported.locator('.shell').first().evaluate(el=>Math.round(el.getBoundingClientRect().width)),1200);
+              assert.equal(await exported.locator('.cards .card').first().evaluate(el=>getComputedStyle(el).borderRadius),'20px');
+              await exported.screenshot({path:'qa-artifacts/doppler-desktop.png',fullPage:true,animations:'disabled'});
+              await exported.setViewportSize({width:390,height:844});
+              assert.equal(await exported.locator('html').evaluate(el=>el.scrollWidth>el.clientWidth+2),false);
+              await exported.screenshot({path:'qa-artifacts/doppler-mobile.png',fullPage:true,animations:'disabled'});
+              await exported.locator('[data-dismiss]').click();
+              assert.equal(await exported.locator('.announcement').count(),0);
               assert.deepEqual(errors,[]);
-            } finally {
-              await browser.close();
-            }
+            } finally {await browser.close();}
           })().catch(e=>{console.error(e);process.exit(1)});
           EOF
           node qa-test.cjs
@@ -83,6 +83,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: proposal-visual-qa
+          name: doppler-visual-qa
           path: qa-artifacts/
           if-no-files-found: ignore
