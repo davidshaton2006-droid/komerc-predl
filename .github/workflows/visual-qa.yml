@@ -1,0 +1,88 @@
+name: Proposal Studio visual QA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Chromium test runner
+        run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Test three themes, responsiveness and export
+        run: |
+          mkdir -p qa-artifacts
+          cat > qa-test.cjs <<'EOF'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+          const { pathToFileURL } = require('node:url');
+          const path = require('node:path');
+          (async () => {
+            const browser = await chromium.launch({headless:true});
+            try {
+              const context = await browser.newContext({viewport:{width:1440,height:960},reducedMotion:'reduce',acceptDownloads:true});
+              const page = await context.newPage();
+              const errors = [];
+              page.on('pageerror', e => errors.push(e.message));
+              await page.goto(pathToFileURL(path.resolve('index.html')).href);
+              await page.locator('#recipient').fill('Иван Иванович');
+              await page.locator('#company').fill('Тестовая компания');
+              await page.locator('#brand').click();
+              const variants = {resend:'.cube-shell',doppler:'.vault-frame',uizard:'.prompt'};
+              for (const [theme, signature] of Object.entries(variants)) {
+                await page.locator('#theme').selectOption(theme);
+                const frame = page.frameLocator('#preview');
+                await frame.locator('body.'+theme).waitFor();
+                await frame.locator(signature).first().waitFor();
+                assert.ok((await frame.locator('main').innerText()).includes('Иван Иванович'));
+                await page.locator('#wide').click();
+                await page.locator('#preview').screenshot({path:'qa-artifacts/'+theme+'-desktop.png',animations:'disabled'});
+                const overflow = await frame.locator('html').evaluate(el=>el.scrollWidth > el.clientWidth+2);
+                assert.equal(overflow,false,theme+' desktop overflow');
+                await page.locator('#mobile').click();
+                await page.waitForTimeout(300);
+                const mobileOverflow = await frame.locator('html').evaluate(el=>el.scrollWidth > el.clientWidth+2);
+                assert.equal(mobileOverflow,false,theme+' mobile overflow');
+                await page.locator('#preview').screenshot({path:'qa-artifacts/'+theme+'-mobile.png',animations:'disabled'});
+                await page.locator('#desktop').click();
+                await page.locator('#wide').click();
+                if (theme==='uizard') {
+                  await frame.locator('.prompt input').fill('Нужен сайт');
+                  await frame.locator('.prompt button').click();
+                  await frame.locator('.prompt-result').waitFor();
+                  assert.equal(await frame.locator('.prompt-result textarea').inputValue(),'Нужен сайт');
+                }
+                const [download] = await Promise.all([page.waitForEvent('download'),page.locator('#export').click()]);
+                const filename = path.resolve('qa-artifacts',theme+'.html');
+                await download.saveAs(filename);
+                const exported = await context.newPage();
+                exported.on('pageerror',e=>errors.push(e.message));
+                await exported.goto(pathToFileURL(filename).href);
+                await exported.locator('body.'+theme).waitFor();
+                assert.equal(await exported.locator('#inspector').count(),0);
+                assert.ok((await exported.locator('main').innerText()).includes('Иван Иванович'));
+                await exported.close();
+              }
+              assert.deepEqual(errors,[]);
+            } finally {
+              await browser.close();
+            }
+          })().catch(e=>{console.error(e);process.exit(1)});
+          EOF
+          node qa-test.cjs
+      - name: Save screenshots and exported HTML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proposal-visual-qa
+          path: qa-artifacts/
+          if-no-files-found: ignore
